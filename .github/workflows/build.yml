@@ -1,25 +1,248 @@
-name: Build APK
+name: Nova Engine - Smart CI/CD & NDK Brain
+
 on:
   push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'نوع البناء (debug أو release)'
+        required: false
+        default: 'debug'
+        type: choice
+        options:
+          - debug
+          - release
+      create_release:
+        description: 'نشر الـ APK في صفحة Releases لسهولة التحميل من الجوال؟'
+        required: false
+        default: true
+        type: boolean
+
+# ==============================================================================
+# 1. الصلاحيات الكاملة (Permissions) لتمكين الـ Workflow من إدارة الإصدارات والتقارير
+# ==============================================================================
+permissions:
+  contents: write
+
+# إلغاء أي بناء قديم قيد التشغيل عند رفع تعديل جديد من الجوال لتوفير الوقت
+concurrency:
+  group: nova-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GRADLE_VERSION: '8.9'
+  JAVA_VERSION: '17'
+  BUILD_MODE: ${{ github.event.inputs.build_type || 'debug' }}
 
 jobs:
-  build:
+  smart-build:
+    name: Build & Analyze Nova Engine (C++17 / Vulkan / NDK)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Unzip project if uploaded as zip
+      # ------------------------------------------------------------------------
+      # الخطوة 1: سحب ملفات المستودع
+      # ------------------------------------------------------------------------
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # ------------------------------------------------------------------------
+      # الخطوة 2: العقل الذكي لفك الضغط واكتشاف بنية المشروع تلقائياً
+      # ------------------------------------------------------------------------
+      - name: Smart Unzip & Project Structure Brain
+        id: brain_extract
+        shell: bash
         run: |
-          if [ -f NovaEngine.zip ]; then unzip -o -q NovaEngine.zip -x '.github/*'; fi
-      - uses: actions/setup-java@v4
+          echo "### 🧠 تقرير العقل التحليلي لـ Nova Engine" >> $GITHUB_STEP_SUMMARY
+          echo "---" >> $GITHUB_STEP_SUMMARY
+
+          # البحث عن أي ملف zip في الجذر (سواء NovaEngine.zip أو غيره)
+          ZIP_FILE=""
+          if [ -f "NovaEngine(1).zip" ]; then
+            ZIP_FILE="NovaEngine(1).zip"
+          elif [ -f "NovaEngine.zip" ]; then
+            ZIP_FILE="NovaEngine.zip"
+          else
+            ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" ! -name "*apk*.zip" | head -n 1)
+          fi
+
+          if [ -n "$ZIP_FILE" ]; then
+            echo "📦 تم العثور على أرشيف المشروع: $ZIP_FILE"
+            echo "- **الأرشيف المكتشف:** \`$ZIP_FILE\`" >> $GITHUB_STEP_SUMMARY
+            mkdir -p _extracted_tmp
+            unzip -o -q "$ZIP_FILE" -d _extracted_tmp -x '.github/*' '__MACOSX/*' '*.DS_Store'
+
+            # التحقق مما إذا كان الضغط يحتوي على مجلد أب واحد بالداخل
+            TOP_DIRS=$(find _extracted_tmp -mindepth 1 -maxdepth 1 -type d)
+            TOP_FILES=$(find _extracted_tmp -mindepth 1 -maxdepth 1 -type f)
+
+            if [ -z "$TOP_FILES" ] && [ $(echo "$TOP_DIRS" | wc -l) -eq 1 ]; then
+              INNER_DIR=$(echo "$TOP_DIRS" | head -n 1)
+              echo "📂 نقل الملفات من المجلد الداخلي: $INNER_DIR"
+              cp -rf "$INNER_DIR"/* . 2>/dev/null || true
+              cp -rf "$INNER_DIR"/.[!.]* . 2>/dev/null || true
+            else
+              cp -rf _extracted_tmp/* . 2>/dev/null || true
+            fi
+            rm -rf _extracted_tmp
+          else
+            echo "📁 لا يوجد ملف ZIP في الجذر، سيتم البناء من الملفات المفكوكة مباشرة."
+            echo "- **مصدر الملفات:** ملفات المستودع المباشرة" >> $GITHUB_STEP_SUMMARY
+          fi
+
+          # البحث عن جذر مشروع Gradle (حيث يوجد settings.gradle أو build.gradle)
+          PROJECT_ROOT="."
+          if [ ! -f "settings.gradle" ] && [ ! -f "settings.gradle.kts" ] && [ ! -f "build.gradle" ]; then
+            FOUND_GRADLE=$(find . -maxdepth 3 \( -name "settings.gradle" -o -name "settings.gradle.kts" \) | head -n 1)
+            if [ -n "$FOUND_GRADLE" ]; then
+              PROJECT_ROOT=$(dirname "$FOUND_GRADLE")
+            fi
+          fi
+
+          echo "project_root=$PROJECT_ROOT" >> $GITHUB_OUTPUT
+          echo "- **مسار جذر المشروع:** \`$PROJECT_ROOT\`" >> $GITHUB_STEP_SUMMARY
+
+      # ------------------------------------------------------------------------
+      # الخطوة 3: إعداد Java 17 و Gradle 8.9 مع التخزين المؤقت (Cache)
+      # ------------------------------------------------------------------------
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Setup Gradle 8.9 & Build Cache
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
-      - run: gradle assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v4
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-read-only: false
+
+      # ------------------------------------------------------------------------
+      # الخطوة 4: العقل الفاحص للأكواد، الشيدرز، وصلاحيات NDK
+      # ------------------------------------------------------------------------
+      - name: NDK & Shader Pre-Flight Diagnostic Brain
+        id: brain_diag
+        working-directory: ${{ steps.brain_extract.outputs.project_root }}
+        shell: bash
+        run: |
+          echo "🔍 بدء الفحص الذكي لملفات C++ و Vulkan Shaders..."
+
+          # 1. منح صلاحيات التنفيذ لـ gradlew إذا كان موجوداً
+          if [ -f "gradlew" ]; then
+            chmod +x gradlew
+          fi
+
+          # 2. التحقق من وجود AndroidManifest.xml و CMakeLists.txt
+          MANIFEST_PATH=$(find app/src -name "AndroidManifest.xml" 2>/dev/null | head -n 1)
+          CMAKE_PATH=$(find app -name "CMakeLists.txt" 2>/dev/null | head -n 1)
+
+          if [ -z "$MANIFEST_PATH" ]; then
+            echo "❌ خطأ فادح: لم يتم العثور على AndroidManifest.xml!"
+            echo "- ❌ **AndroidManifest.xml:** مفقود!" >> $GITHUB_STEP_SUMMARY
+            exit 1
+          fi
+          echo "- ✅ **AndroidManifest.xml:** موجود (\`$MANIFEST_PATH\`)" >> $GITHUB_STEP_SUMMARY
+
+          if [ -n "$CMAKE_PATH" ]; then
+            echo "- ✅ **CMakeLists.txt:** موجود (\`$CMAKE_PATH\`)" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "- ⚠️ **CMakeLists.txt:** غير موجود في المسار المعتاد" >> $GITHUB_STEP_SUMMARY
+          fi
+
+
+      # ------------------------------------------------------------------------
+      # الخطوة 5: بناء المشروع عبر Gradle (مع تتبع كامل للأخطاء)
+      # ------------------------------------------------------------------------
+      - name: Build Android APK
+        id: gradle_build
+        working-directory: ${{ steps.brain_extract.outputs.project_root }}
+        shell: bash
+        run: |
+          if [ "${{ env.BUILD_MODE }}" == "release" ]; then
+            TASK="assembleRelease"
+          else
+            TASK="assembleDebug"
+          fi
+
+          echo "🚀 تشغيل المهمة: gradle $TASK --stacktrace --info"
+          gradle $TASK --stacktrace --warning-mode all
+
+      # ------------------------------------------------------------------------
+      # الخطوة 6: العقل الفاحص لمخرجات الـ APK ومكتبة libnova.so
+      # ------------------------------------------------------------------------
+      - name: Post-Build APK & Native Library Inspector
+        id: apk_inspect
+        working-directory: ${{ steps.brain_extract.outputs.project_root }}
+        shell: bash
+        run: |
+          APK_PATH=$(find app/build/outputs/apk -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "❌ لم يتم العثور على ملف APK بعد البناء!"
+            exit 1
+          fi
+
+          FULL_APK_PATH="$(pwd)/$APK_PATH"
+          APK_SIZE=$(du -h "$APK_PATH" | cut -f1)
+          echo "apk_path=$FULL_APK_PATH" >> $GITHUB_OUTPUT
+          echo "apk_name=$(basename "$APK_PATH")" >> $GITHUB_OUTPUT
+
+          echo "#### 📦 فحص الـ APK النهائي" >> $GITHUB_STEP_SUMMARY
+          echo "- **اسم الملف:** \`$(basename "$APK_PATH")\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **الحجم:** \`$APK_SIZE\`" >> $GITHUB_STEP_SUMMARY
+
+          # التحقق من وجود المكتبات الأصلية (.so) والشيدرز داخل الـ APK
+          echo "- **محتويات المكتبات والشيدرز داخل الـ APK:**" >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`text" >> $GITHUB_STEP_SUMMARY
+          unzip -l "$APK_PATH" | grep -E "(\.so|\.spv|AndroidManifest\.xml)" >> $GITHUB_STEP_SUMMARY || true
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+
+          # فحص النصوص داخل libnova.so للتأكد من مسار الشيدر المترجم فعلياً
+          mkdir -p _apk_check
+          unzip -q -o "$APK_PATH" "lib/arm64-v8a/*.so" -d _apk_check 2>/dev/null || true
+          SO_FILE=$(find _apk_check -name "*.so" | head -n 1)
+          if [ -n "$SO_FILE" ]; then
+            echo "🔎 فحص مسارات الشيدر المترجمة داخل $(basename "$SO_FILE"):"
+            strings "$SO_FILE" | grep -E "\.spv" | sort -u || true
+            if strings "$SO_FILE" | grep -q "^mesh\.vert\.spv$"; then
+              echo "> ⚠️ **تحذير في الباينري:** المكتبة \`$(basename "$SO_FILE")\` ما زالت تحتوي على النص \`mesh.vert.spv\` بدون \`shaders/\`!" >> $GITHUB_STEP_SUMMARY
+            fi
+          fi
+          rm -rf _apk_check
+
+      # ------------------------------------------------------------------------
+      # الخطوة 7: رفع الـ APK كـ Artifact (صالح لمدة 30 يوماً)
+      # ------------------------------------------------------------------------
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: NovaEngine-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: NovaEngine-${{ env.BUILD_MODE }}-apk
+          path: ${{ steps.apk_inspect.outputs.apk_path }}
+          retention-days: 30
+          if-no-files-found: error
+
+      # ------------------------------------------------------------------------
+      # الخطوة 8: نشر/تحديث الإصدار في Releases لسهولة التحميل المباشر من الجوال
+      # ------------------------------------------------------------------------
+      - name: Publish Direct Download Release
+        if: github.event.inputs.create_release != 'false' && github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-${{ env.BUILD_MODE }}
+          name: "Nova Engine (${{ env.BUILD_MODE }}) - Build #${{ github.run_number }}"
+          body: |
+            🚀 **تم بناء محرك Nova Engine بنجاح!**
+            - **رقم البناء:** `#${{ github.run_number }}`
+            - **الكوميت:** `${{ github.sha }}`
+            - **التفاصيل:** اضغط على ملف `.apk` بالأسفل لتحميله وتثبيته مباشرة على الجوال.
+          files: ${{ steps.apk_inspect.outputs.apk_path }}
+          prerelease: true
+          make_latest: "true"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          
